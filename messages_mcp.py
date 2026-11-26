@@ -7,12 +7,60 @@ lives in the chatdb package, because anything else on this Mac that reads Messag
 the same reading without going through an MCP client to reach a local file.
 """
 
-import chatdb
-from chatdb import ATTACHMENTS, CHAT_DB, OUTBOX, PLACEHOLDER  # re-exported: serve_http and
-                                                             # bin/upload import them from here
-from mcp.server.mcpserver import MCPServer
+import logging
+import os
+import sys
 
-mcp = MCPServer("messages")
+import ops_report
+
+if __name__ == "__main__":
+    # Run as the stdio server: failures go to the ops responder (health/responder) as messages-mcp,
+    # installed before anything else can fail. Over HTTP serve_http.py imports this module and installs
+    # as messages-http instead. The reporter writes only to stderr: stdout is the MCP transport.
+    ops_report.install(machine=os.environ.get("OPS_MACHINE") or ("mac" if sys.platform == "darwin" else "pi"),
+                       service="messages-mcp")
+
+import chatdb  # noqa: E402
+from chatdb import ATTACHMENTS, CHAT_DB, OUTBOX, PLACEHOLDER  # noqa: E402,F401 — re-exported: serve_http
+                                                              # and bin/upload import them from here
+from mcp.server.mcpserver import MCPServer  # noqa: E402
+from mcp.server.mcpserver.exceptions import UnexpectedToolError  # noqa: E402
+from pydantic import ValidationError  # noqa: E402
+
+log = logging.getLogger("messages-mcp")
+
+
+class ReportingMCPServer(MCPServer):
+    """MCPServer whose every failed tool call is logged at ERROR, so it reaches the ops responder.
+
+    The SDK logs a refused call (arguments that fail validation, an unknown tool, a ToolError) only at
+    INFO, lets an MCPError through unlogged, and logs a crash without its cause in the message, so
+    every one is logged here instead (the SDK's own crash line is dropped by _DropSdkCrashLine).
+    Arguments are left out of the report: they are messages and phone numbers."""
+
+    async def call_tool(self, name, arguments, context=None):
+        try:
+            return await super().call_tool(name, arguments, context)
+        except Exception as e:
+            if isinstance(e.__cause__, ValidationError):
+                fields = sorted({".".join(map(str, err["loc"])) for err in e.__cause__.errors()})
+                log.error("tool %s rejected arguments: %s", name, fields)
+            elif isinstance(e, UnexpectedToolError) and e.__cause__ is not None:
+                c = e.__cause__
+                log.error("tool %s failed: %s: %s", name, type(c).__name__, c, exc_info=c)
+            else:
+                log.error("tool %s failed: %s: %s", name, type(e).__name__, e, exc_info=True)
+            raise
+
+
+class _DropSdkCrashLine(logging.Filter):
+    def filter(self, record):
+        return not str(record.msg).startswith("Tool %r raised an unexpected exception")
+
+
+logging.getLogger("mcp.server.mcpserver.server").addFilter(_DropSdkCrashLine())
+
+mcp = ReportingMCPServer("messages")
 
 
 @mcp.tool()
@@ -75,7 +123,11 @@ def list_contacts() -> dict:
     (iMessage, SMS or RCS). A row without one has never been messaged one-to-one.
 
     Send by passing the chosen row's `handle` to send_message as `to`."""
-    return chatdb.list_contacts()
+    result = chatdb.list_contacts()
+    if (result.get("google_contacts") or {}).get("status") == "unavailable":
+        log.error("list_contacts: Google Contacts unavailable, names missing: %s",
+                  result["google_contacts"].get("detail"))
+    return result
 
 
 @mcp.tool()
@@ -122,7 +174,13 @@ def send_message(text: str | None = None, to: str | None = None,
         chat_id: conversation id from list_chats; required for group chats.
         service: "iMessage" or "SMS"; see above for when it is needed.
         files: absolute paths on this Mac to send as attachments."""
-    return chatdb.send_message(text=text, to=to, chat_id=chat_id, service=service, files=files)
+    result = chatdb.send_message(text=text, to=to, chat_id=chat_id, service=service, files=files)
+    if result.get("status") in ("failed", "unconfirmed"):
+        # Status and Messages' codes only: the text and the recipient are his.
+        log.error("send_message %s: %s", result["status"],
+                  [{k: p.get(k) for k in ("status", "error", "detail") if p.get(k) is not None}
+                   for p in result.get("parts", [])])
+    return result
 
 
 if __name__ == "__main__":

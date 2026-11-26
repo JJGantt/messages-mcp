@@ -255,9 +255,18 @@ as stdio, point them at it with `MESSAGES_MCP_URL` and `MESSAGES_MCP_TOKEN`.
 
 ## Failures reach the ops responder
 
-`serve_http.py` reports anything logged at ERROR (a failed tool call included) and anything uncaught to
-the ops responder (health/responder) through the `ops-report` package (github.com/JJGantt/ops-report), pinned to a
-tag in `requirements.txt`. Its heartbeat is functional: once a minute it reads `chat.db` and beats only if that worked, so
+Both modes report anything logged at ERROR and anything uncaught to the ops responder (health/responder)
+through the `ops-report` package (github.com/JJGantt/ops-report), pinned to a tag in `requirements.txt`:
+`serve_http.py` as `mac/messages-http`, and `messages_mcp.py` run as the stdio server as
+`<machine>/messages-mcp` (`OPS_MACHINE`, else `mac`). The stdio install happens only under `__main__`,
+since `serve_http.py` imports the module and a second install would report everything twice. Nothing
+may print to stdout in stdio mode: it is the MCP transport.
+
+Every failed tool call is logged at ERROR by `ReportingMCPServer.call_tool`, a refused one included
+(arguments that fail validation, a name passed where a handle belongs, an unknown tool), since the
+SDK logs those only at INFO and a crash without its cause. A `send_message` whose status is `failed`
+or `unconfirmed` and a `list_contacts` with Google Contacts unavailable are errors too. Reports carry
+the tool, the error and status codes, never the arguments or message text. Its heartbeat is functional: once a minute it reads `chat.db` and beats only if that worked, so
 losing Full Disk Access (the server keeps running, every tool fails) stops the beat and is reported.
 
 ## Not in scope
