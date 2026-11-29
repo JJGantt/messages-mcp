@@ -11,8 +11,14 @@ chat.db will not open (`sqlite3.OperationalError: unable to open database file`)
 and writes into Messages' Attachments folder fail with `PermissionError`, so
 every tool fails.
 
-- For a Claude Code session that is Terminal. The grant takes effect after the
-  app restarts.
+- Claude Code sessions on the Mac do not run it themselves: their `messages`
+  registration (user scope in `~/.claude.json`) is the HTTP job at
+  `http://127.0.0.1:27187/mcp` with the job's token, the same server the Pi
+  uses. A stdio registration fails in every dispatched session, because those
+  run headless in the orchestrator's `tmux -L desk` server, a child of launchd
+  that has no Full Disk Access; it works only in a session started from
+  Terminal, so it looks fine when tried by hand. To re-register:
+  `claude mcp add-json -s user messages '{"type":"http","url":"http://127.0.0.1:27187/mcp","headers":{"Authorization":"Bearer <MESSAGES_MCP_TOKEN from .env>"}}'`.
 - For the launchd HTTP job it is **`bin/fda-launch`**, built from
   `launcher/fda-launch.c`. launchd starts it and it spawns the server as a
   child, which inherits its grant. Granting Homebrew's `Python.app` instead
@@ -250,8 +256,8 @@ never sent stays in that folder, unreferenced and inert.
 registration and prints `ok`, or the error with a non-zero exit. A server that
 answers `tools/list` proves nothing: without Full Disk Access the job runs,
 authenticates and lists its tools while every call fails. Both scripts find the
-server through `bin/registration.py`; on the Mac, where `messages` is registered
-as stdio, point them at it with `MESSAGES_MCP_URL` and `MESSAGES_MCP_TOKEN`.
+server through `bin/registration.py`, on the Mac as on the Pi; `MESSAGES_MCP_URL`
+and `MESSAGES_MCP_TOKEN` override it.
 
 ## Failures reach the ops responder
 

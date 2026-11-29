@@ -2,9 +2,7 @@
 
 Read from the `messages` MCP registration in ~/.claude.json, so a script always
 reaches the server the tools do, with the token they already have, and neither
-is stored a second time. MESSAGES_MCP_URL and MESSAGES_MCP_TOKEN override it,
-which is how the scripts run on the Mac itself, where `messages` is registered
-as stdio rather than HTTP.
+is stored a second time. MESSAGES_MCP_URL and MESSAGES_MCP_TOKEN override it.
 """
 
 import json
