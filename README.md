@@ -216,7 +216,7 @@ streamable-HTTP transport as launchd job `com.jaredgantt.messages-http` on
 Mac-side model involved and no command routing — the Mac is a data source.
 
     claude mcp add --transport http messages \
-      http://Jareds-MacBook-Air.local:27187/mcp \
+      http://jareds-macbook-air:27187/mcp \
       --header "Authorization: Bearer $MESSAGES_MCP_TOKEN"
 
 **A bearer token is required and the server refuses to start without one.**
@@ -229,8 +229,12 @@ Two things that will bite anyone changing this:
 
 - The transport enforces **DNS-rebinding protection** by validating the `Host`
   header and trusts only localhost by default. A request from the Pi comes back
-  as `Invalid Host header`, which looks nothing like an auth failure. The Mac's
-  hostnames are named in `MESSAGES_MCP_ALLOWED_HOSTS`; the protection stays on.
+  as `Invalid Host header` (HTTP 421), which looks nothing like an auth failure.
+  The allowed names are the Mac's Tailscale name (`jareds-macbook-air`, what the
+  Pi dials), its mDNS name, and its current tailnet IP, which `serve_http.py`
+  reads from `tailscale ip -4` at start because Fly dials that IP and it changes
+  when the Mac re-registers. After a change of tailnet IP, restart the job and
+  update Fly's `MESSAGES_TAILNET_URL`. `MESSAGES_MCP_ALLOWED_HOSTS` overrides the list.
 - The Mac must be awake. This is a convenience for callers, not a removal of the
   Mac dependency — nothing here works with the lid shut.
 

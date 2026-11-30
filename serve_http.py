@@ -21,13 +21,14 @@ caller sends a file that exists only on its own machine: see `upload` below and
 Register it from another machine with:
 
     claude mcp add --transport http messages \\
-      http://Jareds-MacBook-Air.local:27187/mcp \\
+      http://jareds-macbook-air:27187/mcp \\
       --header "Authorization: Bearer <token>"
 """
 
 import os
 import pathlib
 import secrets
+import subprocess
 import sys
 import uuid
 
@@ -75,15 +76,34 @@ TOKEN = os.environ.get("MESSAGES_MCP_TOKEN", "")
 #
 # The library matches the Host header exactly and case-sensitively, but clients
 # do not preserve case: Claude Code's URL parser lowercases the hostname, so the
-# Pi, registered as "Jareds-MacBook-Air.local", arrives as
+# Pi, registering "Jareds-MacBook-Air.local", sends
 # "jareds-macbook-air.local" and was refused with HTTP 421. Hostnames are
 # case-insensitive, so each name is allowed as written and lowercased.
+#
+# Fly reaches this server by the Mac's tailnet IP (the MESSAGES_TAILNET_URL
+# secret), so that IP is allowed too. It is read from Tailscale at start rather
+# than written here, because the address changes when the Mac re-registers.
+def _tailnet_ip() -> str:
+    for exe in ("tailscale", "/usr/local/bin/tailscale",
+                "/Applications/Tailscale.app/Contents/MacOS/Tailscale"):
+        try:
+            out = subprocess.run([exe, "ip", "-4"], capture_output=True,
+                                 text=True, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if out.returncode == 0 and out.stdout.strip():
+            return out.stdout.split()[0]
+    return ""
+
+
+_TAILNET_IP = _tailnet_ip()
 ALLOWED_HOSTS = sorted({
     form
     for h in os.environ.get(
         "MESSAGES_MCP_ALLOWED_HOSTS",
-        f"Jareds-MacBook-Air.local:{PORT},localhost:{PORT},127.0.0.1:{PORT},"
-        f"10.0.0.162:{PORT},100.106.101.57:{PORT}").split(",") if h.strip()
+        f"jareds-macbook-air:{PORT},Jareds-MacBook-Air.local:{PORT},"
+        f"localhost:{PORT},127.0.0.1:{PORT}"
+        + (f",{_TAILNET_IP}:{PORT}" if _TAILNET_IP else "")).split(",") if h.strip()
     for form in (h.strip(), h.strip().lower())
 })
 
@@ -145,6 +165,9 @@ def main() -> int:
     app.router.routes.append(Route("/upload", upload, methods=["POST"]))
     app.add_middleware(BearerAuth)
     ops.install(machine="mac", service="messages-http")
+    if not _TAILNET_IP:
+        ops.report("no tailnet IP from tailscale at start: Fly's iMessage "
+                   "requests will be refused as an invalid Host")
     threading.Thread(target=beat_loop, name="ops-beat", daemon=True).start()
     # Binds every interface on purpose: the whole point is reachability from the
     # Pi. The token, not the bind address, is what limits access.
