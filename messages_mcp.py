@@ -24,7 +24,7 @@ import chatdb  # noqa: E402
 from chatdb import ATTACHMENTS, CHAT_DB, OUTBOX, PLACEHOLDER  # noqa: E402,F401 — re-exported: serve_http
                                                               # and bin/upload import them from here
 from mcp.server.mcpserver import MCPServer  # noqa: E402
-from mcp.server.mcpserver.exceptions import UnexpectedToolError  # noqa: E402
+from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
 
 log = logging.getLogger("messages-mcp")
@@ -174,7 +174,12 @@ def send_message(text: str | None = None, to: str | None = None,
         chat_id: conversation id from list_chats; required for group chats.
         service: "iMessage" or "SMS"; see above for when it is needed.
         files: absolute paths on this Mac to send as attachments."""
-    result = chatdb.send_message(text=text, to=to, chat_id=chat_id, service=service, files=files)
+    try:
+        result = chatdb.send_message(text=text, to=to, chat_id=chat_id, service=service, files=files)
+    except chatdb.RefusedChat as e:
+        # A ToolError's text reaches the caller, so it learns why; anything else arrives as a bare
+        # "Error executing tool". Logged at ERROR by ReportingMCPServer either way.
+        raise ToolError(str(e)) from e
     if result.get("status") in ("failed", "unconfirmed"):
         # Status and Messages' codes only: the text and the recipient are his.
         log.error("send_message %s: %s", result["status"],

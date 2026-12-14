@@ -207,6 +207,30 @@ Two constraints worth knowing before relying on it:
   transmitted by the *phone*, so that leg needs the phone powered on and in
   service as well as the Mac awake.
 
+### Refused conversations
+
+Some conversations nothing may ever send to, by Jared's standing instruction: `REFUSED_CHATS` in
+chatdb (chat_identifier → name). Today that is the "Non-Local Family" group (`chat81956748488973819`),
+which non-local-frame only reads. Only he lifts a refusal; nothing else edits that table.
+
+The check lives in chatdb's `send_message`, the one function every sender on these machines goes
+through: this server's `send_message` tool (stdio and HTTP, so every Pi and Fly caller), jaredbot,
+and data-layer's lobby sender (which calls the tool over HTTP). Nothing else sends iMessage
+(checked 2026-12-13 by searching every repo on the Mac and the Pi for AppleScript to Messages and
+for `send_message`). `bin/upload` and `/upload` only stage a file; the send that follows is checked.
+
+A send is refused with `RefusedChat`, naming why, before anything reaches Messages, when it is
+addressed by that conversation's `chat_id`; by any other chat row carrying its identifier (Messages
+can split one thread into an iMessage and an SMS row), its name, or exactly its members (a group of
+the same people); or by a `to` containing its identifier or its name. The AppleScript call checks the
+chat it is about to send into once more. A one-to-one send to one of its members is allowed: a
+handle reaches only that person's own thread, never the group.
+
+A refusal is a failed tool call, so it is logged at ERROR and reaches the ops responder: something
+tried to send there. Tests: chatdb `tests/test_refused_chats.py` (every addressing form, against a
+fake chat.db with AppleScript stubbed) and this repo's `tests/test_refused_chats.py` (the tool
+surfaces it as an error and reports it). Never test against the real thread.
+
 ## Serving it to the Pi and Fly
 
 The tools only work on this Mac, but that limits where the *work* happens, not
