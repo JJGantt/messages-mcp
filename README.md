@@ -15,7 +15,7 @@ every tool fails.
   registration (user scope in `~/.claude.json`) is the HTTP job at
   `http://127.0.0.1:27187/mcp` with the job's token, the same server the Pi
   uses. A stdio registration fails in every dispatched session, because those
-  run headless in the orchestrator's `tmux -L desk` server, a child of launchd
+  run headless in the orchestrator's desk tmux server, a child of launchd
   that has no Full Disk Access; it works only in a session started from
   Terminal, so it looks fine when tried by hand. To re-register:
   `claude mcp add-json -s user messages '{"type":"http","url":"http://127.0.0.1:27187/mcp","headers":{"Authorization":"Bearer <MESSAGES_MCP_TOKEN from .env>"}}'`.
