@@ -1,0 +1,24 @@
+#!/bin/bash
+# Put texts.py of origin/main on the rented Mac and restart it (README § Texts through Supabase). Push first. That Mac
+# has no git, so it is sent the files; chatdb there is its own archive (non-local-frame docs/rented-mac.md).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+git fetch -q origin main
+sha=$(git rev-parse --short origin/main)
+git archive origin/main texts.py requirements-texts.txt launchd/com.jaredgantt.texts.plist tests |
+  ssh mac-rented "set -e
+    d=\$HOME/.local/share/texts; mkdir -p \$d/release; tar x -C \$d/release
+    [ -x \$d/venv/bin/python ] || /usr/local/bin/python3 -m venv \$d/venv
+    if ! cmp -s \$d/release/requirements-texts.txt \$d/installed.txt; then
+      \$d/venv/bin/pip install -q -r \$d/release/requirements-texts.txt
+      \$d/venv/bin/pip install -q --no-deps -e \$HOME/repos/chatdb
+      cp \$d/release/requirements-texts.txt \$d/installed.txt
+    fi
+    (cd \$d/release && \$d/venv/bin/python -m unittest tests.test_texts)
+    p=\$HOME/Library/LaunchAgents/com.jaredgantt.texts.plist; u=gui/\$(id -u); log=\$HOME/Library/Logs/texts.log
+    touch \$log; n=\$(wc -l < \$log)
+    launchctl bootout \$u/com.jaredgantt.texts 2>/dev/null || true
+    for i in \$(seq 20); do launchctl print \$u/com.jaredgantt.texts >/dev/null 2>&1 || break; sleep 1; done
+    cp \$d/release/launchd/com.jaredgantt.texts.plist \$p; launchctl bootstrap \$u \$p
+    for i in \$(seq 30); do tail -n +\$((n + 1)) \$log | grep -q 'realtime subscribed' && { echo 'texts runs $sha'; exit 0; }; sleep 1; done
+    echo 'texts did not come up; see ~/Library/Logs/texts.log there' >&2; tail -5 \$log >&2; exit 1"

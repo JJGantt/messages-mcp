@@ -1,0 +1,5 @@
+# What texts.py needs besides chatdb, on a Mac with no git (so ops-report comes as an archive).
+ops-report @ https://github.com/JJGantt/ops-report/archive/refs/tags/v1.3.0.tar.gz
+pyobjc-framework-Cocoa==13.1
+requests==2.34.2
+websockets==17.4

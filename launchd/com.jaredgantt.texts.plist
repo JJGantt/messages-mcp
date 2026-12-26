@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.jaredgantt.texts</string>
+  <!-- For the rented Mac only (README § Texts through Supabase); bin/deploy-texts puts it there. -->
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/jared/repos/messages-mcp/bin/fda-launch</string>
+    <string>/Users/jared/.local/share/texts/venv/bin/python</string>
+    <string>/Users/jared/.local/share/texts/release/texts.py</string>
+  </array>
+  <key>WorkingDirectory</key><string>/Users/jared/.local/share/texts/release</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>/Users/jared/Library/Logs/texts.log</string>
+  <key>StandardErrorPath</key><string>/Users/jared/Library/Logs/texts.log</string>
+</dict>
+</plist>

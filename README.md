@@ -316,9 +316,31 @@ file there is read back. So an edited contact arrives with the next tool call he
 minutes). A copy that fails, or a source that gave nothing (the old copy then stays), is reported to the ops
 responder and tried again at the next call.
 
+## Texts through Supabase
+
+`texts.py` is a second, separate service for a Mac that is always on (here the rented Mac, signed in to the same
+Messages), so his texts can be read and sent while the Mac holding the history sleeps. It serves no tools: data-layer's
+`texts` tool is its reader and its caller (data-layer README § Texts through Supabase, migration 00402).
+
+- **Storing**: a write to chat.db's write-ahead log wakes it, and each message past its cursor
+  (`~/.local/state/texts/cursor.json`) is added to the `texts` table. The cursor moves only once Supabase has answered.
+  Another job there deletes messages and reads this cursor to know which it may, so moving it early would lose a text
+  for good.
+- **Sending**: a row added to `text_sends` is claimed in one write and sent through chatdb's `send_message`, as an
+  iMessage only: SMS is relayed by the iPhone, and that Mac is left out of the relay. A claim is never handed back,
+  since a text sent twice is worse than one reported `unconfirmed`. A row found more than two minutes old is not sent.
+- **Its login**, `~/.config/texts/supabase.env` (data-layer `bin/make-service-user texts-mac`), can add a text and read
+  none, and can neither queue a send nor change one. That Mac is given nothing wider.
+- **Failures** go to the ops responder as `mac-rented`/`texts`, with no text or number in them: a refused write, a
+  failed or unconfirmed send, and anything the minute's sweep found that the file watch or realtime had missed. A
+  number that is not on iMessage is an answer to the caller, not a failure.
+- **Deploying**: push, then `bin/deploy-texts`, which runs the tests there and waits for the service to subscribe. It
+  runs under that Mac's `bin/fda-launch`, which holds the Full Disk Access grant. Its tests
+  (`python -m unittest tests.test_texts`) need macOS only for chatdb's import.
+
 ## Not in scope
 
-No message is mirrored off this machine.
+This server mirrors no message off its machine; `texts.py` is the part that stores them.
 
 ### chat.db connections are opened and closed in one place
 
