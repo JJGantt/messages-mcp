@@ -303,9 +303,22 @@ or `unconfirmed` and a `list_contacts` with Google Contacts unavailable are erro
 the tool, the error and status codes, never the arguments or message text. Its heartbeat is functional: once a minute it reads `chat.db` and beats only if that worked, so
 losing Full Disk Access (the server keeps running, every tool fails) stops the beat and is reported.
 
+## The contacts on another Mac
+
+With `CONTACTS_COPY_TO=<ssh host>` in `.env`, `serve_http.py` keeps a copy of the merged contacts on that Mac,
+in `~/.config/chatdb/contacts.json` (mode 600), where chatdb reads names from it (`contacts_copy.py`). It holds
+names, phone numbers and emails, never who is texted or when, so two people of one name cannot be told apart
+there. Today that is `mac-rented`, which has no address book and must not hold the Google token, since that
+token also opens the mail.
+
+It is compared once at start and after every tool call, and sent over SSH only when it changed; the hash of the
+file there is read back. So an edited contact arrives with the next tool call here (Google's within its 15
+minutes). A copy that fails, or a source that gave nothing (the old copy then stays), is reported to the ops
+responder and tried again at the next call.
+
 ## Not in scope
 
-Nothing is mirrored off this machine.
+No message is mirrored off this machine.
 
 ### chat.db connections are opened and closed in one place
 

@@ -38,6 +38,8 @@ class ReportingMCPServer(MCPServer):
     every one is logged here instead (the SDK's own crash line is dropped by _DropSdkCrashLine).
     Arguments are left out of the report: they are messages and phone numbers."""
 
+    after_call = staticmethod(lambda: None)  # serve_http sets it: run after every call, and must return at once
+
     async def call_tool(self, name, arguments, context=None):
         try:
             return await super().call_tool(name, arguments, context)
@@ -51,6 +53,8 @@ class ReportingMCPServer(MCPServer):
             else:
                 log.error("tool %s failed: %s: %s", name, type(e).__name__, e, exc_info=True)
             raise
+        finally:
+            self.after_call()
 
 
 class _DropSdkCrashLine(logging.Filter):

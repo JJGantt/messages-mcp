@@ -39,6 +39,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from contacts_copy import ContactsCopy
 from messages_mcp import OUTBOX, mcp
 
 import threading
@@ -169,6 +170,11 @@ def main() -> int:
         ops.report("no tailnet IP from tailscale at start: Fly's iMessage "
                    "requests will be refused as an invalid Host")
     threading.Thread(target=beat_loop, name="ops-beat", daemon=True).start()
+    host = os.environ.get("CONTACTS_COPY_TO")
+    if host:
+        contacts = ContactsCopy(host, ops.report)
+        mcp.after_call = contacts.check
+        contacts.start()
     # Binds every interface on purpose: the whole point is reachability from the
     # Pi. The token, not the bind address, is what limits access.
     uvicorn.run(app, host="0.0.0.0", port=PORT, log_level="warning")
