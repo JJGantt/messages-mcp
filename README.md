@@ -325,10 +325,12 @@ Messages), so his texts can be read and sent while the Mac holding the history s
 - **Storing**: a write to chat.db's write-ahead log wakes it, and each message past its cursor
   (`~/.local/state/texts/cursor.json`) is added to the `texts` table. The cursor moves only once Supabase has answered.
   Another job there deletes messages and reads this cursor to know which it may, so moving it early would lose a text
-  for good.
+  for good. A new message whose conversation row is not there yet holds the cursor, for two minutes at most. A chat.db
+  whose newest row id is behind the cursor is a new one, and is stored from its start.
 - **Sending**: a row added to `text_sends` is claimed in one write and sent through chatdb's `send_message`, as an
   iMessage only: SMS is relayed by the iPhone, and that Mac is left out of the relay. A claim is never handed back,
-  since a text sent twice is worse than one reported `unconfirmed`. A row found more than two minutes old is not sent.
+  since a text sent twice is worse than one reported `unconfirmed`; one left unfinished by a restart is written
+  `unconfirmed` at the next start. A row found more than two minutes old is not sent.
 - **Its login**, `~/.config/texts/supabase.env` (data-layer `bin/make-service-user texts-mac`), can add a text and read
   none, and can neither queue a send nor change one. That Mac is given nothing wider.
 - **Failures** go to the ops responder as `mac-rented`/`texts`, with no text or number in them: a refused write, a
@@ -336,7 +338,7 @@ Messages), so his texts can be read and sent while the Mac holding the history s
   number that is not on iMessage is an answer to the caller, not a failure.
 - **Deploying**: push, then `bin/deploy-texts`, which runs the tests there and waits for the service to subscribe. It
   runs under that Mac's `bin/fda-launch`, which holds the Full Disk Access grant. Its tests
-  (`python -m unittest tests.test_texts`) need macOS only for chatdb's import.
+  (`python -m unittest tests.test_texts`) run off a Mac too, with a chatdb checkout in `~/repos`.
 
 ## Not in scope
 

@@ -4,6 +4,7 @@
 """
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import pathlib
@@ -13,7 +14,9 @@ import threading
 import unittest
 from unittest import mock
 
-sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
+sys.path[:0] = [str(pathlib.Path(__file__).parent.parent), str(pathlib.Path.home() / "repos/chatdb/tests")]
+with contextlib.suppress(ImportError):
+    import macless  # noqa: E402,F401  chatdb's stand-in for PyObjC, off a Mac
 import contacts_copy  # noqa: E402
 import messages_mcp  # noqa: E402
 

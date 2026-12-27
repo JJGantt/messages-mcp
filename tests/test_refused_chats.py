@@ -7,9 +7,15 @@ nothing reaches AppleScript. Reads no chat.db and sends nothing:
 """
 
 import asyncio
+import contextlib
+import pathlib
+import sys
 import unittest
 from unittest import mock
 
+sys.path[:0] = [str(pathlib.Path(__file__).parent.parent), str(pathlib.Path.home() / "repos/chatdb/tests")]
+with contextlib.suppress(ImportError):
+    import macless  # noqa: F401  chatdb's stand-in for PyObjC, off a Mac
 import chatdb
 import messages_mcp
 
@@ -27,6 +33,19 @@ class SendToolRefuses(unittest.TestCase):
         self.assertIn("refused", str(caught.exception))
         self.assertIn("tool send_message failed", logs.output[0])
         self.assertEqual(sent, [])
+
+class Errors(unittest.TestCase):
+    def call(self, error):
+        with mock.patch.object(chatdb, "get_thread", side_effect=error), \
+             self.assertLogs("messages-mcp", "ERROR"), self.assertRaises(Exception) as caught:
+            asyncio.run(messages_mcp.mcp.call_tool("get_thread", {"contact": "Ann"}))
+        return str(caught.exception)
+
+    def test_the_caller_reads_why_it_was_refused(self):
+        self.assertIn("find the person", self.call(ValueError("'Ann' is not a phone number; find the person")))
+
+    def test_a_crash_keeps_its_text_to_itself(self):
+        self.assertNotIn("secret", self.call(KeyError("secret")))
 
 
 if __name__ == "__main__":

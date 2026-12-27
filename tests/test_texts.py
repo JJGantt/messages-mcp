@@ -2,6 +2,8 @@
 
     python -m unittest tests.test_texts        (any Mac with chatdb; a throwaway chat.db, nothing is sent)
 """
+import asyncio
+import contextlib
 import json
 import pathlib
 import sqlite3
@@ -13,6 +15,9 @@ from datetime import datetime, timezone
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent.parent))
+sys.path.insert(0, str(pathlib.Path.home() / "repos/chatdb/tests"))
+with contextlib.suppress(ImportError):
+    import macless  # noqa: E402,F401  chatdb's stand-in for PyObjC, off a Mac
 import texts  # noqa: E402
 
 SCHEMA = """
@@ -111,6 +116,35 @@ class Store(unittest.TestCase):
         self.assertEqual(texts.load_cursor(), 2)
         self.db.add.assert_not_called()
 
+    def test_a_text_waits_for_its_conversation(self):
+        new = int((time.time() - 978307200) * 1e9)
+        self.message(1), self.message(2, "late", chat=None, date=new), self.message(3)
+        self.assertEqual(texts.store(self.db), 1)
+        self.assertEqual(texts.load_cursor(), 1)
+        self.run_sql("insert into chat_message_join values (1, 2)")
+        self.assertEqual(texts.store(self.db), 2)
+        self.assertEqual([r["guid"] for r in self.stored()], ["g1", "g2", "g3"])
+
+    def test_a_text_postgres_would_refuse_is_cleaned(self):
+        self.message(1, "a\0b \U0001f41f")
+        texts.store(self.db)
+        self.assertEqual(self.stored()[0]["body"], "ab \U0001f41f")
+        self.assertEqual(texts.clean("x\ud83d"), "x\ufffd")
+        self.assertIsNone(texts.clean(None))
+
+    def test_a_new_chat_db_is_stored_from_its_start(self):
+        self.message(1)
+        texts.save_cursor(500)
+        texts.check_cursor()
+        self.assertEqual((texts.store(self.db), len(self.reports)), (1, 1))
+
+    def test_deleted_messages_do_not_look_like_a_new_chat_db(self):
+        self.message(1), self.message(2)
+        texts.store(self.db)
+        self.run_sql("delete from message")
+        texts.check_cursor()
+        self.assertEqual((texts.load_cursor(), self.reports), (2, []))
+
     def test_a_reaction_names_its_kind_and_target(self):
         kind = next(iter(texts.chatdb.REACTIONS))
         self.message(1, associated_message_type=kind, associated_message_guid="p:0/G")
@@ -183,6 +217,17 @@ class Send(unittest.TestCase):
         self.assertEqual(self.done[1][0], "unconfirmed")
         self.assertEqual(len(self.reports), 2)
 
+    def test_its_end_is_written_even_if_the_first_try_fails(self):
+        self.db.finish.side_effect = [OSError("down"), OSError("down"), None]
+        with mock.patch.object(texts.time, "sleep"):
+            self.send()
+        self.assertEqual((len(self.sent), self.db.finish.call_count), (1, 3))
+
+    def test_a_send_cut_off_by_a_restart_is_unconfirmed_and_not_repeated(self):
+        self.db.left_sending.return_value = ["s9"]
+        texts.settle(self.db)
+        self.assertEqual((self.done, self.sent, len(self.reports)), ([("unconfirmed", "the sender stopped partway")], [], 1))
+
     def test_a_send_only_the_sweep_found_is_reported(self):
         sender = texts.Sender(self.db)
         self.db.waiting.return_value = [self.row]
@@ -192,6 +237,29 @@ class Send(unittest.TestCase):
             sender.hear(self.row)
             sender.step(from_net=False)
         self.assertEqual(len(self.reports), 1)
+
+
+class Realtime(unittest.TestCase):
+    def test_a_channel_that_closes_is_joined_again(self):
+        class Socket:
+            def __init__(self, event): self.event = event
+            async def __aenter__(self): return self
+            async def __aexit__(self, *_): return False
+            async def send(self, _): pass
+            async def __aiter__(self):
+                yield json.dumps({"topic": "realtime:text-sends", "event": self.event, "payload": {"status": "error"}})
+                raise AssertionError("still listening on a dead channel")
+
+        class Done(BaseException):
+            pass
+        for event in ("phx_error", "phx_close", "phx_reply"):
+            connect = mock.Mock(side_effect=[Socket(event), Done()])
+            async def nap(_): pass
+            with mock.patch.dict(sys.modules, {"websockets": mock.Mock(connect=connect)}), \
+                 mock.patch.multiple(texts, log=lambda line: None, log_error=lambda line: None), \
+                 mock.patch.object(texts.asyncio, "sleep", nap), self.assertRaises(Done):
+                asyncio.run(texts.listen(mock.Mock(url="https://x", key="k"), mock.Mock()))
+            self.assertEqual(connect.call_count, 2, event)
 
 
 class SignIn(unittest.TestCase):

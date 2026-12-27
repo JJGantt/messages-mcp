@@ -34,6 +34,8 @@ BATCH = 200
 SEND_FRESH_S = 120          # a send older than this when it is found is not sent: its caller has given up
 EARLY_S = 300               # a sign-in token is replaced this long before it runs out
 NOT_ON_IMESSAGE = 22        # Messages' error for an iMessage to an address that has none
+CHAT_WAIT_S = 120           # how long a message may stand without its conversation, which is a row of its own
+FINISH_WAITS_S = (1, 5, 15)
 
 
 def log(line):
@@ -92,6 +94,13 @@ class Supabase:
         rows = r.json()
         return rows[0] if rows else None
 
+    def left_sending(self):
+        """This Mac's claims with no end written: whatever held them has stopped."""
+        r = self.http.get(f"{self.url}/rest/v1/text_sends", timeout=20, headers=self.headers(""),
+                          params={"select": "id", "claimed_by": f"eq.{NAME}", "status": "eq.sending"})
+        r.raise_for_status()
+        return [row["id"] for row in r.json()]
+
     def finish(self, send_id, status, detail=None):
         r = self.http.patch(f"{self.url}/rest/v1/text_sends", timeout=20, headers=self.headers("return=minimal"),
                             params={"id": f"eq.{send_id}"},
@@ -125,9 +134,25 @@ def named(handle):
     return name if name and name != handle else None
 
 
-def after(cursor, limit=BATCH):
+def clean(text):
+    """What Postgres takes: no NUL, and no half of a surrogate pair. One such text would be refused for good, and hold
+    the cursor in front of every later one."""
+    return text and text.replace("\0", "").encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
+def check_cursor():
+    """Starts again from 0 when chat.db is a new one, whose row ids are all behind the cursor of the old: everything
+    in it would be passed over in silence. Row ids are never used twice, so deleted messages do not look like this."""
+    cursor = load_cursor()
+    last = chatdb.query("select seq from sqlite_sequence where name = 'message'")
+    if cursor and last and last[0][0] < cursor:
+        log_error(f"chat.db was replaced: its newest row id is {last[0][0]} and the cursor was {cursor}; storing it all")
+        save_cursor(0)
+
+
+def after(cursor, limit=BATCH, clock=time.time):
     """[(row id, text row or None)] of the messages past the cursor, oldest first. None is a message that is no text of
-    anyone's: a group renamed, or one in no conversation."""
+    anyone's: a group renamed, or one in no conversation. Stops before a new one whose conversation is not there yet."""
     rows = chatdb.query(
         """select m.ROWID, m.guid, m.text, m.attributedBody, m.date, m.is_from_me, h.id, m.service, m.item_type,
                   m.associated_message_type, m.associated_message_guid,
@@ -141,9 +166,11 @@ def after(cursor, limit=BATCH):
     for message, mime, name in chatdb.query(
             """select j.message_id, a.mime_type, a.transfer_name from message_attachment_join j
                  join attachment a on a.ROWID = j.attachment_id where j.message_id > ? order by a.ROWID""", (cursor,)):
-        files.setdefault(message, []).append({"type": mime or "", "name": name or ""})
+        files.setdefault(message, []).append({"type": mime or "", "name": clean(name or "")})
     out = []
     for rowid, guid, text, blob, date, mine, handle, service, item, kind, target, chat in rows:
+        if not item and chat not in chats and clock() - (date / 1e9 + chatdb.APPLE_EPOCH_OFFSET) < CHAT_WAIT_S:
+            break
         if item or chat not in chats:
             out.append((rowid, None))
             continue
@@ -152,9 +179,9 @@ def after(cursor, limit=BATCH):
         reaction, removed = chatdb._reaction(kind or 0)
         out.append((rowid, {
             "guid": guid, "thread": identifier, "is_group": group,
-            "thread_name": (group_name or None) if group else named(identifier),
-            "handle": None if mine else handle, "sender_name": None if mine else named(handle),
-            "is_from_me": bool(mine), "body": chatdb.body(text, blob), "attachments": files.get(rowid, []),
+            "thread_name": clean(group_name or None) if group else clean(named(identifier)),
+            "handle": None if mine else handle, "sender_name": None if mine else clean(named(handle)),
+            "is_from_me": bool(mine), "body": clean(chatdb.body(text, blob)), "attachments": files.get(rowid, []),
             "reaction": (f"-{reaction}" if removed else reaction) if reaction else None,
             "reacts_to": chatdb._assoc_guid(target) if reaction else None,
             "service": service, "sent_at": chatdb._apple_time(date) or now(), "stored_by": NAME}))
@@ -207,10 +234,29 @@ def send(db, row, send_message=chatdb.send_message, clock=time.time):
         status, detail = "failed", f"{type(exc).__name__}: {exc}"
         if type(exc).__name__ == "TimeoutExpired":      # Messages may have taken it before the script was ended
             status, detail = "unconfirmed", "Messages did not answer in time"
-    db.finish(row["id"], status, detail)
+    finish(db, row["id"], status, detail)
     log(f"send {row['id']}: {status}")
     if status in ("failed", "unconfirmed") and not (detail or "").startswith("not on iMessage"):
         log_error(f"send {row['id']} {status}: {scrub(detail, row)}")
+
+
+def finish(db, send_id, status, detail):
+    """Writes a send's end, trying again: its caller is waiting on this row, and the text has already gone."""
+    for wait in (*FINISH_WAITS_S, None):
+        try:
+            return db.finish(send_id, status, detail)
+        except Exception as exc:
+            if wait is None:
+                raise
+            log(f"send {send_id}: writing {status} failed ({type(exc).__name__}); again in {wait}s")
+            time.sleep(wait)
+
+
+def settle(db):
+    """At the start: a send this Mac claimed and never ended was cut off, so it may or may not have gone."""
+    for send_id in db.left_sending():
+        finish(db, send_id, "unconfirmed", "the sender stopped partway")
+        log_error(f"send {send_id} unconfirmed: the sender stopped partway")
 
 
 def scrub(detail, row):
@@ -235,7 +281,16 @@ class Sender:
             self.heard.discard(row["id"])
 
     def run(self):
+        settled = False
         while True:
+            if not settled:         # before anything is claimed, so none of these is this run's own
+                try:
+                    settle(self.db)
+                    settled = True
+                except Exception as exc:
+                    log_error(f"reading the sends left unfinished: {type(exc).__name__}: {exc}")
+                    time.sleep(BACKSTOP_S)
+                    continue
             woken = self.wake.wait(BACKSTOP_S)
             self.wake.clear()
             try:
@@ -264,6 +319,11 @@ async def listen(db, sender):
                             continue
                         if msg["event"] == "phx_reply" and p.get("status") != "ok":
                             log_error("sends: realtime join refused")
+                            break
+                        elif msg["event"] in ("phx_error", "phx_close"):
+                            # The channel is gone while the socket stays open: without a new one, only the sweep hears.
+                            log(f"sends: realtime {msg['event']}; reconnecting in {backoff}s")
+                            break
                         elif msg["event"] == "system" and p.get("status") == "ok":
                             backoff = 1
                             log("sends: realtime subscribed")
@@ -313,6 +373,7 @@ def main():
     log(f"started as {NAME}; cursor {load_cursor()}")
     while True:
         try:
+            check_cursor()
             stored = store(db)
             if stored:
                 log(f"stored {stored}")
