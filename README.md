@@ -330,7 +330,8 @@ Messages), so his texts can be read and sent while the Mac holding the history s
 - **Sending**: a row added to `text_sends` is claimed in one write and sent through chatdb's `send_message`, as an
   iMessage only: SMS is relayed by the iPhone, and that Mac is left out of the relay. A claim is never handed back,
   since a text sent twice is worse than one reported `unconfirmed`; one left unfinished by a restart is written
-  `unconfirmed` at the next start. A row found more than two minutes old is not sent.
+  `unconfirmed` at the next start. An end that Supabase would not take is written on a later pass, and the texts behind
+  it still go. A row found more than two minutes old is not sent.
 - **Its login**, `~/.config/texts/supabase.env` (data-layer `bin/make-service-user texts-mac`), can add a text and read
   none, and can neither queue a send nor change one. That Mac is given nothing wider.
 - **Failures** go to the ops responder as `mac-rented`/`texts`, with no text or number in them: a refused write, a

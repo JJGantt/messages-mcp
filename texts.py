@@ -234,10 +234,20 @@ def send(db, row, send_message=chatdb.send_message, clock=time.time):
         status, detail = "failed", f"{type(exc).__name__}: {exc}"
         if type(exc).__name__ == "TimeoutExpired":      # Messages may have taken it before the script was ended
             status, detail = "unconfirmed", "Messages did not answer in time"
-    finish(db, row["id"], status, detail)
-    log(f"send {row['id']}: {status}")
-    if status in ("failed", "unconfirmed") and not (detail or "").startswith("not on iMessage"):
-        log_error(f"send {row['id']} {status}: {scrub(detail, row)}")
+    try:
+        finish(db, row["id"], status, detail)
+    finally:
+        log(f"send {row['id']}: {status}")
+        if status in ("failed", "unconfirmed") and not (detail or "").startswith("not on iMessage"):
+            log_error(f"send {row['id']} {status}: {scrub(detail, row)}")
+
+
+class Unwritten(Exception):
+    """A send ended, and its end could not be written."""
+
+    def __init__(self, send_id, status, detail, cause):
+        super().__init__(f"its end ({status}) could not be written: {type(cause).__name__}: {cause}")
+        self.send_id, self.end = send_id, (status, detail)
 
 
 def finish(db, send_id, status, detail):
@@ -247,16 +257,28 @@ def finish(db, send_id, status, detail):
             return db.finish(send_id, status, detail)
         except Exception as exc:
             if wait is None:
-                raise
+                raise Unwritten(send_id, status, detail, exc) from exc
             log(f"send {send_id}: writing {status} failed ({type(exc).__name__}); again in {wait}s")
             time.sleep(wait)
 
 
-def settle(db):
-    """At the start: a send this Mac claimed and never ended was cut off, so it may or may not have gone."""
+def settle(db, ended=None):
+    """Writes the end of every send this Mac claimed that has none. Run only between sends, so none is in progress.
+    `ended` holds the ends this run knows and could not write; any other was cut off, and may or may not have gone.
+    Every one is tried; the first that could not be written is raised at the end."""
+    ended, failure = {} if ended is None else ended, None
     for send_id in db.left_sending():
-        finish(db, send_id, "unconfirmed", "the sender stopped partway")
-        log_error(f"send {send_id} unconfirmed: the sender stopped partway")
+        known = ended.get(send_id)
+        try:
+            finish(db, send_id, *(known or ("unconfirmed", "the sender stopped partway")))
+        except Unwritten as exc:
+            failure = failure or exc
+            continue
+        ended.pop(send_id, None)
+        if not known:
+            log_error(f"send {send_id} unconfirmed: the sender stopped partway")
+    if failure:
+        raise failure
 
 
 def scrub(detail, row):
@@ -268,6 +290,7 @@ def scrub(detail, row):
 class Sender:
     def __init__(self, db):
         self.db, self.wake, self.heard = db, threading.Event(), set()
+        self.ended, self.settled = {}, False    # ends not written yet; whether every claim here has its end
 
     def hear(self, row):
         self.heard.add(row.get("id"))
@@ -277,20 +300,28 @@ class Sender:
         for row in self.db.waiting():
             if from_net and row["id"] not in self.heard:
                 log_error(f"send {row['id']} was found by the sweep, not delivered by realtime")
-            send(self.db, row)
+            try:
+                send(self.db, row)
+            except Exception as exc:        # the rows behind it still go
+                self.settled = False        # it may stand claimed with no end
+                if isinstance(exc, Unwritten):
+                    self.ended[exc.send_id] = exc.end
+                log_error(f"send {row['id']}: {type(exc).__name__}: {scrub(str(exc), row)}")
+                continue
             self.heard.discard(row["id"])
 
+    def settle(self):
+        if self.settled:
+            return
+        try:
+            settle(self.db, self.ended)
+            self.settled = True
+        except Exception as exc:            # tried again on the next pass; a waiting text is not held up by it
+            log_error(f"ending the sends left unfinished: {type(exc).__name__}: {exc}")
+
     def run(self):
-        settled = False
         while True:
-            if not settled:         # before anything is claimed, so none of these is this run's own
-                try:
-                    settle(self.db)
-                    settled = True
-                except Exception as exc:
-                    log_error(f"reading the sends left unfinished: {type(exc).__name__}: {exc}")
-                    time.sleep(BACKSTOP_S)
-                    continue
+            self.settle()
             woken = self.wake.wait(BACKSTOP_S)
             self.wake.clear()
             try:

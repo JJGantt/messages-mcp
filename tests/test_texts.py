@@ -228,6 +228,44 @@ class Send(unittest.TestCase):
         texts.settle(self.db)
         self.assertEqual((self.done, self.sent, len(self.reports)), ([("unconfirmed", "the sender stopped partway")], [], 1))
 
+    def test_an_end_that_could_not_be_written_is_written_later_and_holds_nothing_up(self):
+        rows = [self.row, {**self.row, "id": "s2"}]
+        self.db.waiting.return_value = rows
+        self.db.claim.side_effect = lambda i, status="sending": next(r for r in rows if r["id"] == i)
+        down = {"s1"}
+
+        def write(send_id, *end):
+            if send_id in down:
+                raise OSError("down")
+            self.done.append((send_id, *end))
+        self.db.finish.side_effect = lambda send_id, *end: write(send_id, *end)
+        sender = texts.Sender(self.db)
+        real = texts.send
+        ok = lambda **kw: self.sent.append(kw) or {"status": "delivered", "parts": [{"status": "delivered"}]}
+        with mock.patch.object(texts.time, "sleep"), \
+             mock.patch.object(texts, "send", lambda db, row: real(db, row, send_message=ok)):
+            self.db.left_sending.return_value = []
+            sender.settle()
+            sender.step()
+            self.assertEqual(self.done, [("s2", "delivered", None)])
+            self.db.left_sending.return_value = ["s1"]
+            sender.settle()                     # still down
+            self.assertFalse(sender.settled)
+            down.clear()
+            sender.settle()
+        self.assertEqual(self.done[1:], [("s1", "delivered", None)])
+        self.assertEqual((len(self.sent), sender.settled, sender.ended), (2, True, {}))
+
+    def test_a_claim_whose_answer_was_lost_is_ended_as_unconfirmed(self):
+        self.db.waiting.return_value = [self.row]
+        self.db.claim.side_effect = OSError("timed out")
+        sender = texts.Sender(self.db)
+        sender.settled = True
+        sender.step()
+        self.db.left_sending.return_value = ["s1"]
+        sender.settle()
+        self.assertEqual((self.done, self.sent), ([("unconfirmed", "the sender stopped partway")], []))
+
     def test_a_send_only_the_sweep_found_is_reported(self):
         sender = texts.Sender(self.db)
         self.db.waiting.return_value = [self.row]
