@@ -18,6 +18,7 @@ with contextlib.suppress(ImportError):
     import macless  # noqa: F401  chatdb's stand-in for PyObjC, off a Mac
 import chatdb
 import messages_mcp
+import pydantic
 from mcp.server.mcpserver.exceptions import ToolError
 
 REFUSED = next(iter(chatdb.REFUSED_CHATS))
@@ -66,6 +67,37 @@ class UnknownArguments(unittest.TestCase):
     def test_every_real_argument_is_known(self):
         for tool in messages_mcp.mcp._tool_manager.list_tools():
             messages_mcp.mcp._refuse_unknown_arguments(tool.name, dict.fromkeys(tool.fn_metadata.arg_model.model_fields))
+
+
+class WrongArguments(unittest.TestCase):
+    """A call missing an argument, or with one of the wrong type, never runs and is a warning saying which it was."""
+
+    def refused(self, arguments):
+        tool = messages_mcp.mcp._tool_manager.get_tool("search_messages")
+        with mock.patch.object(tool, "fn", side_effect=AssertionError("the tool ran")), \
+             self.assertLogs("messages-mcp", "WARNING") as logs, self.assertRaises(Exception):
+            asyncio.run(messages_mcp.mcp.call_tool("search_messages", arguments))
+        self.assertEqual([r.levelname for r in logs.records], ["WARNING"])
+        return logs.output[0]
+
+    def test_a_missing_one(self):
+        self.assertIn("query missing", self.refused({}))
+
+    def test_a_mistyped_one_without_its_value(self):
+        line = self.refused({"query": ["private"]})
+        self.assertIn("query string_type", line)
+        self.assertNotIn("private", line)
+
+    def test_a_validation_failure_inside_the_tool_is_an_error(self):
+        class Row(pydantic.BaseModel):
+            n: int
+
+        tool = messages_mcp.mcp._tool_manager.get_tool("search_messages")
+        with mock.patch.object(tool, "fn", side_effect=lambda **_: Row(n="private")), \
+             self.assertLogs("messages-mcp", "ERROR") as logs, self.assertRaises(Exception):
+            asyncio.run(messages_mcp.mcp.call_tool("search_messages", {"query": "x"}))
+        self.assertIn("failed validating its own data", logs.output[0])
+        self.assertNotIn("private", logs.output[0])
 
 
 if __name__ == "__main__":
