@@ -18,6 +18,7 @@ with contextlib.suppress(ImportError):
     import macless  # noqa: F401  chatdb's stand-in for PyObjC, off a Mac
 import chatdb
 import messages_mcp
+from mcp.server.mcpserver.exceptions import ToolError
 
 REFUSED = next(iter(chatdb.REFUSED_CHATS))
 
@@ -46,6 +47,25 @@ class Errors(unittest.TestCase):
 
     def test_a_crash_keeps_its_text_to_itself(self):
         self.assertNotIn("secret", self.call(KeyError("secret")))
+
+
+class UnknownArguments(unittest.TestCase):
+    """An argument a tool does not have is refused before the tool runs, never dropped."""
+
+    def test_it_is_refused_naming_the_real_ones(self):
+        tool = messages_mcp.mcp._tool_manager.get_tool("get_thread")
+        with mock.patch.object(tool, "fn", side_effect=AssertionError("the tool ran")), \
+             self.assertLogs("messages-mcp", "WARNING") as logs, self.assertRaises(ToolError) as caught:
+            asyncio.run(messages_mcp.mcp.call_tool("get_thread", {"chat_identifier": "private", "limit": 6}))
+        for name in ("chat_identifier", "chat_id", "contact", "limit"):
+            self.assertIn(name, str(caught.exception))
+        self.assertEqual([r.levelname for r in logs.records], ["WARNING"])
+        self.assertIn("chat_identifier", logs.output[0])
+        self.assertNotIn("private", logs.output[0])
+
+    def test_every_real_argument_is_known(self):
+        for tool in messages_mcp.mcp._tool_manager.list_tools():
+            messages_mcp.mcp._refuse_unknown_arguments(tool.name, dict.fromkeys(tool.fn_metadata.arg_model.model_fields))
 
 
 if __name__ == "__main__":

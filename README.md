@@ -300,7 +300,9 @@ Every failed tool call is logged at ERROR by `ReportingMCPServer.call_tool`, a r
 (arguments that fail validation, a name passed where a handle belongs, an unknown tool), since the
 SDK logs those only at INFO and a crash without its cause. A `send_message` whose status is `failed`
 or `unconfirmed` and a `list_contacts` with Google Contacts unavailable are errors too. Reports carry
-the tool, the error and status codes, never the arguments or message text. Its heartbeat is functional: once a minute it reads `chat.db` and beats only if that worked, so
+the tool, the error and status codes, never the arguments or message text. An argument the tool does not have
+(`chat_identifier` for `chat_id`) is refused before anything runs, naming the real ones: the SDK would drop it and
+run the call without it. The caller corrects that itself, so it is a warning, counted as an occurrence. Its heartbeat is functional: once a minute it reads `chat.db` and beats only if that worked, so
 losing Full Disk Access (the server keeps running, every tool fails) stops the beat and is reported.
 
 ## The contacts on another Mac

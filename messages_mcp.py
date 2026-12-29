@@ -40,7 +40,22 @@ class ReportingMCPServer(MCPServer):
 
     after_call = staticmethod(lambda: None)  # serve_http sets it: run after every call, and must return at once
 
+    def _refuse_unknown_arguments(self, name, arguments):
+        """The SDK drops an argument the tool does not have and runs the call without it, so a send would go without its
+        misnamed file and a read would answer about something else. It is refused before anything runs, naming the real
+        ones. The caller puts it right by itself, so it is a warning (an occurrence at the responder), names only."""
+        tool = self._tool_manager.get_tool(name)
+        if tool is None:
+            return
+        known = list(tool.parameters.get("properties", {}))
+        unknown = sorted(set(arguments or {}) - set(known))
+        if unknown:
+            log.warning("tool %s has no argument %s", name, [u if u.isidentifier() else "(not a name)" for u in unknown])
+            raise ToolError(f"{name} has no argument {', '.join(unknown)}; nothing was done. Its arguments: "
+                            f"{', '.join(known) or 'none'}.")
+
     async def call_tool(self, name, arguments, context=None):
+        self._refuse_unknown_arguments(name, arguments)
         try:
             return await super().call_tool(name, arguments, context)
         except Exception as e:
